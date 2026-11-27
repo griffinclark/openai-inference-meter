@@ -24,7 +24,7 @@ For a build that runs on both Apple silicon and Intel, prefix the build command 
 
 1. Open the [OpenAI Admin API keys page](https://platform.openai.com/settings/organization/admin-keys) for the API organization you want to track. An organization owner can create a dedicated Admin API key for the meter.
 2. Click **OpenAI —** in the menu bar, then **Set Up Billing Source**. Paste the key into **Admin API key**. Leave **Project ID** blank for organization-wide costs, or enter a `proj_…` ID.
-3. Click **Save**. The popover shows when the app last checked OpenAI. To start the meter at login, choose **Open at Login** in the options menu.
+3. Click **Save**. The meter checks that the new key can read costs before saving it. When OpenAI denies billing access, the meter links to the Admin API keys page and lets you replace the key. To start the meter at login, choose **Open at Login** in the options menu.
 
 The app stores the key in macOS Keychain and sends it to `https://api.openai.com/v1/organization/costs` on launch, about every 30 minutes while running, and on manual refresh. It makes only billing GET requests and keeps the returned data in memory. **Disconnect…** removes the saved key from this Mac. You can revoke the key in the OpenAI platform.
 
@@ -40,8 +40,9 @@ The app stores the key in macOS Keychain and sends it to `https://api.openai.com
 ```sh
 mkdir -p .build
 swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
-  Sources/Costs.swift Sources/CostsClient.swift Tests/CostChecks.swift -o .build/cost-checks
+  Sources/Costs.swift Sources/CostsClient.swift Sources/CredentialStore.swift \
+  Sources/MeterModel.swift Tests/CostChecks.swift -o .build/cost-checks
 .build/cost-checks
 ```
 
-The checks and screenshot use synthetic data.
+The checks and screenshot use synthetic data. The key replacement check uses a temporary Keychain entry.

@@ -15,6 +15,7 @@ struct MeterView: View {
     @State private var project = ""
     @State private var scope: CostScope = .inference
     @State private var validation: String?
+    @State private var saveTask: Task<Void, Never>?
 
     private let teal = Color(nsColor: .systemTeal)
     private let costDashboard = URL(string: "https://platform.openai.com/usage")!
@@ -225,9 +226,15 @@ struct MeterView: View {
             if model.loading {
                 Text("Checking OpenAI billing…").font(.title3.bold())
                 Text("Reading your latest reported API charges.").foregroundStyle(.secondary)
+            } else if case .unauthorized? = model.error as? CostsError {
+                Text("Billing access denied").font(.title3.bold())
+                Text(CostsError.unauthorized.localizedDescription).foregroundStyle(.secondary)
+                Link("Open OpenAI Admin API keys", destination: adminKeys)
+                Button("Replace Billing Key", action: editSettings)
+                    .buttonStyle(.borderedProminent)
             } else if let error = model.error {
                 Text("Waiting for billing data").font(.title3.bold())
-                Text(error).foregroundStyle(.secondary)
+                Text(error.localizedDescription).foregroundStyle(.secondary)
                 Button("Billing Source Settings", action: editSettings)
             } else {
                 Text("Connect your OpenAI billing").font(.title3.bold())
@@ -250,7 +257,8 @@ struct MeterView: View {
                             prompt: Text(model.connected ? "Leave blank to keep the saved key" : "Paste your OpenAI Admin API key"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                Link("Manage OpenAI Admin API keys", destination: adminKeys)
+                    .disabled(saveTask != nil)
+                Link("Open OpenAI Admin API keys", destination: adminKeys)
                     .font(.system(size: 11))
             }
 
@@ -259,6 +267,7 @@ struct MeterView: View {
                 TextField("Project ID", text: $project, prompt: Text("proj_… · All projects when blank"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
+                    .disabled(saveTask != nil)
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -266,6 +275,7 @@ struct MeterView: View {
                     ForEach(CostScope.allCases) { option in Text(option.rawValue).tag(option) }
                 }
                 .pickerStyle(.segmented)
+                .disabled(saveTask != nil)
                 Text("Inference uses recognized model-usage line items.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -279,6 +289,7 @@ struct MeterView: View {
             HStack {
                 if model.connected {
                     Button("Disconnect…") { confirmingDisconnect = true }
+                        .disabled(saveTask != nil)
                         .confirmationDialog("Remove the saved Admin API key?", isPresented: $confirmingDisconnect) {
                             Button("Disconnect", role: .destructive) {
                                 do {
@@ -292,9 +303,10 @@ struct MeterView: View {
                 }
                 Spacer()
                 Button("Cancel", role: .cancel, action: closeSettings)
-                Button("Save", action: saveSettings)
+                Button(saveTask == nil ? "Save" : "Checking…", action: saveSettings)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(saveTask != nil)
             }
         }
         .padding(18)
@@ -312,7 +324,7 @@ struct MeterView: View {
                 Spacer()
             } else if let snapshot = model.snapshot {
                 if let error = model.error {
-                    Text("Refresh failed · \(error)")
+                    Text("Refresh failed · \(error.localizedDescription)")
                     Spacer()
                 }
                 Text("Checked \(snapshot.fetchedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
@@ -343,17 +355,26 @@ struct MeterView: View {
     }
 
     private func closeSettings() {
+        saveTask?.cancel()
+        saveTask = nil
         key = ""
         validation = nil
         showingSettings = false
     }
 
     private func saveSettings() {
-        do {
-            try model.save(key: key, project: project, scope: scope)
-            closeSettings()
-        } catch {
-            validation = error.localizedDescription
+        guard saveTask == nil else { return }
+        validation = nil
+        saveTask = Task { [key, project, scope] in
+            do {
+                try await model.save(key: key, project: project, scope: scope)
+                guard !Task.isCancelled else { return }
+                closeSettings()
+            } catch {
+                guard !Task.isCancelled else { return }
+                saveTask = nil
+                validation = error.localizedDescription
+            }
         }
     }
 }

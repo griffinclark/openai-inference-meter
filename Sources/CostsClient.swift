@@ -15,7 +15,7 @@ enum CostsError: LocalizedError {
         case .credentials: return "Enter a valid OpenAI Admin API key."
         case .project: return "Enter a project ID beginning with proj_, or leave it blank."
         case .disconnected: return "Connect an OpenAI Admin API key in Settings."
-        case .unauthorized: return "OpenAI rejected the key. Check that it is an active organization Admin API key."
+        case .unauthorized: return "Use an active organization Admin API key with access to OpenAI costs. Project API keys cannot read billing data."
         case .rateLimited: return "OpenAI is rate limiting billing requests. Try again later."
         case .request(let status): return "OpenAI returned HTTP \(status). Check the project ID or try again later."
         case .badResponse: return "OpenAI returned an unexpected billing response."

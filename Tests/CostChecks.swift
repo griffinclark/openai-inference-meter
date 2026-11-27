@@ -83,7 +83,65 @@ enum CostChecks {
         try await expectError(.badResponse, responses: [(200, #"{"data":[],"has_more":true}"#)], now: now)
         let repeated = (200, #"{"data":[],"has_more":true,"next_page":"same"}"#)
         try await expectError(.badResponse, responses: [repeated, repeated], now: now)
+        try await checkBillingKeyReplacement()
         print("Cost checks passed")
+    }
+
+    @MainActor
+    private static func checkBillingKeyReplacement() async throws {
+        let service = "app.openaiinferencemeter.tests.\(UUID().uuidString)"
+        let credentials = CredentialStore(service: service)
+        let defaults = UserDefaults(suiteName: service)!
+        defer {
+            try? credentials.remove()
+            defaults.removePersistentDomain(forName: service)
+        }
+
+        let original = "sk-admin-original-test"
+        let rejected = "sk-proj-rejected-test"
+        let replacement = "sk-admin-replacement-test"
+        try credentials.save(original)
+        defaults.set("proj_original", forKey: "ProjectID")
+        let stub = Stub([(403, ""), (200, #"{"data":[],"has_more":false}"#)])
+        let model = MeterModel(defaults: defaults, credentials: credentials,
+                               client: CostsClient { try await stub.send($0) })
+        let save: (String, String, CostScope) async throws -> Void = model.save
+
+        do {
+            try await save(rejected, "proj_candidate", .all)
+            throw ReplacementCheckFailed("Saving must report denied billing access.")
+        } catch CostsError.unauthorized {
+            guard try credentials.read() == original,
+                  model.project == "proj_original", model.scope == .inference,
+                  defaults.string(forKey: "ProjectID") == "proj_original" else {
+                throw ReplacementCheckFailed("Denied access must preserve the saved key and preferences.")
+            }
+        }
+
+        try await save(replacement, "proj_candidate", .all)
+        guard try credentials.read() == replacement, model.connected,
+              model.project == "proj_candidate", model.scope == .all,
+              model.snapshot != nil, model.error == nil,
+              defaults.string(forKey: "ProjectID") == "proj_candidate" else {
+            throw ReplacementCheckFailed("A verified key must replace the saved key and show the fetched billing data.")
+        }
+
+        let requests = await stub.requests
+        guard requests.count == 2,
+              requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer \(rejected)",
+              requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer \(replacement)",
+              query(requests[1])["project_ids"] == "proj_candidate" else {
+            throw ReplacementCheckFailed("Each save must check the submitted key and project once.")
+        }
+        try credentials.remove()
+    }
+
+    private struct ReplacementCheckFailed: LocalizedError {
+        let errorDescription: String?
+
+        init(_ message: String) {
+            errorDescription = message
+        }
     }
 
     private static func expectError(_ expected: CostsError, responses: [(Int, String)], now: Date) async throws {

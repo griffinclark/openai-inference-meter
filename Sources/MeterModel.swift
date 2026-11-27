@@ -11,7 +11,7 @@ final class MeterModel: ObservableObject {
     @Published private(set) var scope: CostScope = .inference
     @Published private(set) var snapshot: CostSnapshot?
     @Published private(set) var loading = false
-    @Published private(set) var error: String?
+    @Published private(set) var error: (any Error)?
     @Published private(set) var opensAtLogin = false
     @Published private(set) var loginError: String?
 
@@ -35,12 +35,13 @@ final class MeterModel: ObservableObject {
         do {
             connected = try credentials.read() != nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = error
         }
         syncLoginStatus()
     }
 
-    func save(key: String, project: String, scope: CostScope) throws {
+    func save(key: String, project: String, scope: CostScope) async throws {
+        try Task.checkCancellation()
         let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let project = project.trimmingCharacters(in: .whitespacesAndNewlines)
         if !project.isEmpty {
@@ -49,22 +50,31 @@ final class MeterModel: ObservableObject {
                 throw CostsError.project
             }
         }
-        if !candidate.isEmpty {
+        let verified: CostSnapshot?
+        if candidate.isEmpty {
+            guard connected else { throw CostsError.credentials }
+            verified = nil
+        } else {
             guard candidate.hasPrefix("sk-"), candidate.count > 10,
                   candidate.utf8.allSatisfy(Self.isIdentifierByte) else { throw CostsError.credentials }
+            verified = try await client.fetch(key: candidate, project: project.isEmpty ? nil : project)
+            try Task.checkCancellation()
             try credentials.save(candidate)
-        } else if !connected {
-            throw CostsError.credentials
         }
 
-        let changedSource = !candidate.isEmpty || self.project != project
+        let changedSource = verified != nil || self.project != project
         if changedSource { clearBilling() }
         connected = true
         self.project = project
         self.scope = scope
         defaults.set(project, forKey: "ProjectID")
         defaults.set(scope.rawValue, forKey: "CostScope")
-        if changedSource || snapshot == nil { refresh() }
+        if let verified {
+            snapshot = verified
+            lastAttempt = verified.queriedAt
+        } else if changedSource || snapshot == nil {
+            refresh()
+        }
     }
 
     private static func isIdentifierByte(_ value: UInt8) -> Bool {
@@ -106,7 +116,7 @@ final class MeterModel: ObservableObject {
             key = stored
         } catch {
             lastAttempt = now
-            self.error = error.localizedDescription
+            self.error = error
             return
         }
 
@@ -121,7 +131,7 @@ final class MeterModel: ObservableObject {
                 self?.error = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.error = error.localizedDescription
+                self?.error = error
             }
             self?.refreshTask = nil
             self?.loading = false
